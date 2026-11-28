@@ -1,0 +1,24 @@
+name: Build Windows installer
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Publish
+        run: dotnet publish SHIMMO.AudioControl.csproj -c Release -r win-x64 --self-contained true -o publish
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+      - name: Build installer
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" SHIMMO-Audio-Control.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SHIMMO-Audio-Control
+          path: |
+            release/SHIMMO-Audio-Control-Setup.exe
+            publish/SHIMMO.AudioControl.exe
