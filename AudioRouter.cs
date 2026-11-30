@@ -14,6 +14,9 @@ public sealed class AudioRouter : IDisposable
     private static readonly Guid SubFloat = new("00000003-0000-0010-8000-00aa00389b71");
     private static readonly Guid SubPcm = new("00000001-0000-0010-8000-00aa00389b71");
 
+    private const int PrimeMs = 120;      // запас буфера при старте
+    private const int MaxBufferMs = 220;    // выше этого блок пропускается (дрейф часов)
+
     private readonly object _gate = new();
     private readonly AudioProcessor _processor;
     private WasapiCapture? _capture;
@@ -59,6 +62,7 @@ public sealed class AudioRouter : IDisposable
         lock (_gate)
         {
             StopCore();
+            try { using var pr = System.Diagnostics.Process.GetCurrentProcess(); pr.PriorityClass = System.Diagnostics.ProcessPriorityClass.High; } catch { }
             try
             {
                 using var en = new MMDeviceEnumerator();
@@ -77,7 +81,10 @@ public sealed class AudioRouter : IDisposable
                 _rate = wf.SampleRate; _channels = wf.Channels;
 
                 var floatFmt = WaveFormat.CreateIeeeFloatWaveFormat(_rate, _channels);
-                _buffer = new BufferedWaveProvider(floatFmt) { DiscardOnBufferOverflow = true, BufferDuration = TimeSpan.FromMilliseconds(300) };
+                _buffer = new BufferedWaveProvider(floatFmt) { DiscardOnBufferOverflow = true, BufferDuration = TimeSpan.FromMilliseconds(600) };
+                int primeBytes = _rate * _channels * 4 * PrimeMs / 1000;
+                primeBytes -= primeBytes % (_channels * 4);
+                _buffer.AddSamples(new byte[primeBytes], 0, primeBytes);
 
                 var mix = output.AudioClient.MixFormat;
                 ISampleProvider sp = _buffer.ToSampleProvider();
@@ -87,7 +94,7 @@ public sealed class AudioRouter : IDisposable
                     throw new NotSupportedException($"Преобразование {_channels} -> {mix.Channels} каналов не поддерживается.");
                 if (sp.WaveFormat.SampleRate != mix.SampleRate) sp = new WdlResamplingSampleProvider(sp, mix.SampleRate);
 
-                _output = new WasapiOut(output, AudioClientShareMode.Shared, true, 50);
+                _output = new WasapiOut(output, AudioClientShareMode.Shared, true, 100);
                 _output.PlaybackStopped += OnPlaybackStopped;
                 _output.Init(sp.ToWaveProvider());
                 _output.Play();
@@ -129,9 +136,9 @@ public sealed class AudioRouter : IDisposable
             int n = samples * 4;
             if (_bytes.Length < n) _bytes = new byte[n];
             Buffer.BlockCopy(_scratch, 0, _bytes, 0, n);
+            // дрейф часов: если накопилась лишняя задержка, пропускаем один блок (без щелчка от очистки)
+            if (buffer.BufferedDuration > TimeSpan.FromMilliseconds(MaxBufferMs)) return;
             buffer.AddSamples(_bytes, 0, n);
-            // дрейф часов: если накопилась задержка — сбрасываем, чтобы звук не отставал
-            if (buffer.BufferedDuration > TimeSpan.FromMilliseconds(200)) buffer.ClearBuffer();
         }
         catch (Exception ex)
         {
